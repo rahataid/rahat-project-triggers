@@ -147,6 +147,37 @@ describe('TriggerService', () => {
   });
 
   describe('create', () => {
+    it('stores manual sources in extra instead of passing them to Prisma', async () => {
+      mockPhasesService.findOne.mockResolvedValue({
+        id: 1,
+        uuid: 'phase-uuid',
+      } as any);
+      mockPrismaService.trigger.create.mockResolvedValue({});
+
+      await service.createTrigger(
+        'app-id',
+        {
+          title: 'Manual trigger',
+          phaseId: 'phase-uuid',
+          source: DataSource.MANUAL,
+          manualSources: [],
+        },
+        'user-name',
+      );
+
+      expect(mockPrismaService.trigger.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            extra: { manualSources: [] },
+          }),
+          include: { phase: true },
+        }),
+      );
+      expect(
+        mockPrismaService.trigger.create.mock.calls[0][0].data,
+      ).not.toHaveProperty('manualSources');
+    });
+
     const mockCreateTriggerPayload = {
       user: { name: 'user-name' },
       appId: 'app-id',
@@ -341,6 +372,28 @@ describe('TriggerService', () => {
         }),
       });
       expect(result).toEqual(mockUpdatedTrigger);
+    });
+
+    it('stores updated manual sources in extra while preserving existing extra fields', async () => {
+      mockPrismaService.trigger.findUnique.mockResolvedValue({
+        uuid: 'trigger-uuid',
+        isTriggered: false,
+        extra: { other: 'value' },
+      });
+      mockPrismaService.trigger.update.mockResolvedValue({});
+
+      await service.update({
+        uuid: 'trigger-uuid',
+        appId: 'app-id',
+        manualSources: ['source-a'],
+      });
+
+      expect(mockPrismaService.trigger.update).toHaveBeenCalledWith({
+        where: { uuid: 'trigger-uuid' },
+        data: expect.objectContaining({
+          extra: { other: 'value', manualSources: ['source-a'] },
+        }),
+      });
     });
 
     it('should handle trigger not found', async () => {

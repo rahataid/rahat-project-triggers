@@ -158,7 +158,7 @@ export class TriggerService {
   }
 
   async update(payload: UpdateTriggerPayloadDto) {
-    const { uuid, appId, ...dto } = payload;
+    const { uuid, appId, manualSources, ...dto } = payload;
     this.logger.log(`Updating trigger with uuid: ${uuid}`);
     if (!uuid) {
       throw new BadRequestException({
@@ -218,6 +218,16 @@ export class TriggerService {
         isMandatory: dto.isMandatory ?? trigger.isMandatory,
         source: dto.source || trigger.source,
         leadTime: dto.leadTime ?? trigger.leadTime,
+        ...(manualSources !== undefined && {
+          extra: {
+            ...(trigger.extra &&
+            typeof trigger.extra === 'object' &&
+            !Array.isArray(trigger.extra)
+              ? trigger.extra
+              : {}),
+            manualSources,
+          },
+        }),
       };
 
       const updatedTrigger = await this.prisma.trigger.update({
@@ -337,7 +347,7 @@ export class TriggerService {
   async createTrigger(appId: string, dto: CreateTriggerDto, createdBy: string) {
     this.logger.log(`Creating ${dto.source} trigger for app: ${appId}`);
     try {
-      const { phaseId, ...rest } = dto;
+      const { phaseId, manualSources, ...rest } = dto;
       const phase = await this.phasesService.findOne(phaseId);
 
       if (!phase) {
@@ -351,6 +361,9 @@ export class TriggerService {
 
       const payload = {
         ...rest,
+        ...(manualSources !== undefined && {
+          extra: { manualSources },
+        }),
         phase: {
           connect: {
             uuid: phaseId,
