@@ -6,6 +6,7 @@ export const BQUEUE = {
   STELLAR: 'STELLAR',
   STELLAR_TRIGGER: 'STELLAR_TRIGGER',
   NOTIFICATION_TRIGGER: 'NOTIFICATION_TRIGGER',
+  TRIGGER_CALLBACK: 'TRIGGER_CALLBACK',
 };
 export const CORE_MODULE = 'RAHAT_CORE_PROJECT_CLIENT';
 
@@ -19,6 +20,7 @@ export const JOBS = {
   TRIGGER: {
     ADD: 'rahat.jobs.trigger.add',
     REACHED_THRESHOLD: 'rahat.jobs.trigger.reachedThreshold',
+    CALLBACK_DISPATCH: 'rahat.jobs.trigger.callback.dispatch',
   },
   ACTIVITIES: {
     GET_ONE: 'rahat.jobs.activities.getOne',
@@ -87,6 +89,17 @@ export const MS_TRIGGERS_JOBS = {
     UPDATE_TRANSCTION: 'ms.jobs.triggers.updateTransaction',
     ACTIVATE: 'ms.jobs.triggers.activate',
     GET_BY_LOCATION: 'ms.jobs.triggers.getByLocation',
+    CALLBACKS: {
+      ADD: 'ms.jobs.triggers.callbacks.add',
+      GET_ALL: 'ms.jobs.triggers.callbacks.getAll',
+      GET_ONE: 'ms.jobs.triggers.callbacks.getOne',
+      UPDATE: 'ms.jobs.triggers.callbacks.update',
+      UPDATE_BY_XREF: 'ms.jobs.triggers.callbacks.update_by_xref',
+      UPDATE_BY_TRIGGER: 'ms.jobs.triggers.callbacks.update_by_trigger',
+      REMOVE: 'ms.jobs.triggers.callbacks.remove',
+      GET_LOGS: 'ms.jobs.triggers.callbacks.getLogs',
+      REPLAY: 'ms.jobs.triggers.callbacks.replay',
+    },
   },
 
   PHASES: {
@@ -205,6 +218,8 @@ export const EVENTS = {
   ACTIVITY_COMPLETED: 'events.activity_completed',
   ACTIVITY_DELETED: 'events.activity_deleted',
   ACTIVITY_ADDED: 'events.activity_added',
+  ACTIVITY_COMMUNICATIONS_REMOVED: 'events.activity_communications_removed',
+  TRIGGER_DELETED: 'events.trigger_deleted',
   BENEFICIARY_CREATED: 'events.beneficiary_created',
   BENEFICIARY_REMOVED: 'events.beneficiary_updated',
   BENEFICIARY_UPDATED: 'events.beneficiary_updated',

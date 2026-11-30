@@ -21,6 +21,7 @@ import {
   PrismaService,
   DataSource,
   Prisma,
+  TriggerCallbackType,
 } from '@lib/database';
 import { randomUUID } from 'crypto';
 import { isUUID } from 'class-validator';
@@ -35,6 +36,8 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { triggerPayloadSchema } from './validation/trigger.schema';
 import { TRIGGER_CONSTANTS } from './trigger.constants';
 import { SseService } from 'src/sse/sse.service';
+import { TriggerCallbackService } from 'src/trigger-callback/trigger-callback.service';
+
 import { ACTIONS, SUBJECTS } from 'src/common/ability.constants';
 import {
   NotificationChannel,
@@ -53,6 +56,7 @@ export class TriggerService {
     @InjectQueue(BQUEUE.TRIGGER) private readonly triggerQueue: Queue,
     private eventEmitter: EventEmitter2,
     private readonly sseService: SseService,
+    private readonly triggerCallbackService: TriggerCallbackService,
   ) {}
 
   async create(payload: CreateTriggerPayloadDto) {
@@ -218,6 +222,12 @@ export class TriggerService {
         isMandatory: dto.isMandatory ?? trigger.isMandatory,
         source: dto.source || trigger.source,
         leadTime: dto.leadTime ?? trigger.leadTime,
+        extra: dto.manualSources
+          ? {
+              ...((trigger.extra as Record<string, any>) ?? {}),
+              manualSources: dto.manualSources,
+            }
+          : trigger.extra,
       };
 
       const updatedTrigger = await this.prisma.trigger.update({
@@ -315,7 +325,7 @@ export class TriggerService {
     const { uuid } = payload;
     this.logger.log(`Getting trigger with uuid: ${uuid}`);
     try {
-      return await this.prisma.trigger.findUnique({
+      const trigger = await this.prisma.trigger.findUnique({
         where: {
           uuid,
         },
@@ -325,8 +335,20 @@ export class TriggerService {
               source: true,
             },
           },
+          callbacks: {
+            where: { isDeleted: false },
+            orderBy: { order: 'asc' },
+          },
         },
       });
+
+      if (!trigger) {
+        return trigger;
+      }
+
+      const activities = await this.getRelatedActivities(trigger.callbacks);
+
+      return { ...trigger, activities };
     } catch (error: any) {
       this.logger.error(error.message);
       if (error instanceof RpcException) throw error;
@@ -334,10 +356,35 @@ export class TriggerService {
     }
   }
 
+  private async getRelatedActivities(
+    callbacks: { type: TriggerCallbackType; xref: string | null }[],
+  ) {
+    const activityUuids = [
+      ...new Set(
+        callbacks
+          .filter(
+            (cb) =>
+              cb.type === TriggerCallbackType.ACTIVITY_COMMUNICATION &&
+              cb.xref,
+          )
+          .map((cb) => cb.xref as string),
+      ),
+    ];
+
+    if (!activityUuids.length) {
+      return [];
+    }
+
+    return this.prisma.activity.findMany({
+      where: { uuid: { in: activityUuids } },
+      select: { uuid: true, title: true },
+    });
+  }
+
   async createTrigger(appId: string, dto: CreateTriggerDto, createdBy: string) {
     this.logger.log(`Creating ${dto.source} trigger for app: ${appId}`);
     try {
-      const { phaseId, ...rest } = dto;
+      const { phaseId, manualSources, ...rest } = dto;
       const phase = await this.phasesService.findOne(phaseId);
 
       if (!phase) {
@@ -357,6 +404,7 @@ export class TriggerService {
           },
         },
         source: dto.source,
+        ...(manualSources && { extra: { manualSources } }),
         isDeleted: false,
         repeatKey: randomUUID(),
         createdBy,
@@ -451,6 +499,7 @@ export class TriggerService {
           isDeleted: true,
         },
       });
+      this.eventEmitter.emit(EVENTS.TRIGGER_DELETED, { triggerUuid: uuid });
       await this.sseService.publishEvent('trigger.updated', updatedTrigger);
 
       return updatedTrigger;
@@ -541,7 +590,16 @@ export class TriggerService {
           },
         });
 
-        // 5. Resolve appId via Activity for notifications
+        // 5. Enqueue trigger callbacks (independent of notification)
+        try {
+          await this.triggerCallbackService.enqueueForTrigger(trigger.uuid);
+        } catch (error: any) {
+          this.logger.error(
+            `Failed to enqueue callbacks for trigger ${trigger.uuid}: ${error.message}`,
+          );
+        }
+
+        // 6. Resolve appId via Activity for notifications
         const appIds = await this.prisma.activity.findFirst({
           where: {
             phaseId: trigger.phaseId,
@@ -699,6 +757,17 @@ export class TriggerService {
 
       // Notify activity managers whose activities share this trigger's lead time
       await this.notifyActivityManagers(updatedTrigger, appId);
+
+      try {
+        await this.triggerCallbackService.enqueueForTrigger(
+          trigger.uuid,
+          appId,
+        );
+      } catch (error: any) {
+        this.logger.error(
+          `Failed to enqueue callbacks for trigger ${trigger.uuid}: ${error.message}`,
+        );
+      }
 
       const phaseId = updatedTrigger.phaseId;
 
@@ -1276,6 +1345,7 @@ Please ensure that all activity statuses are up to date so the project team can 
               'description', t.description,
               'triggerStatement', t."triggerStatement",
               'triggerDocuments', t."triggerDocuments",
+              'extra', t.extra,
               'notes', t.notes,
               'phaseId', t."phaseId",
               'source', t.source,
@@ -1290,7 +1360,11 @@ Please ensure that all activity statuses are up to date so the project team can 
               'triggeredAt', t."triggeredAt"::timestamptz,
               'createdAt', t."createdAt"::timestamptz,
               'updatedAt', t."updatedAt"::timestamptz,
-              'leadTime', t."leadTime"
+              'leadTime', t."leadTime",
+              'hasTriggerCallback', EXISTS (
+                SELECT 1 FROM public.tbl_trigger_callbacks tc
+                WHERE tc."triggerId" = t.uuid AND tc."isDeleted" = false
+              )
             )
           ) FILTER (WHERE "isDeleted" = false), '[]') AS "triggers"
         FROM public.tbl_triggers t
