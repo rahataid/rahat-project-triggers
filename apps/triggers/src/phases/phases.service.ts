@@ -1,3 +1,4 @@
+//rahat-project-triggers/triggers/apps/triggers/src/phases/phases.service.ts
 import {
   BadRequestException,
   forwardRef,
@@ -34,6 +35,7 @@ import {
 } from './dto';
 import { activities } from '../utils/activities';
 import { SseService } from 'src/sse/sse.service';
+import { TriggerCallbackService } from 'src/trigger-callback/trigger-callback.service';
 
 const paginate: PaginatorTypes.PaginateFunction = paginator({ perPage: 10 });
 
@@ -51,6 +53,7 @@ export class PhasesService {
     private readonly communicationQueue: Queue,
     @Inject(MS_TRIGGER_CLIENTS.RAHAT) private readonly client: ClientProxy,
     private readonly sseService: SseService,
+    private readonly triggerCallbackService: TriggerCallbackService,
   ) {}
 
   async create(payload: CreatePhaseDto) {
@@ -112,7 +115,8 @@ export class PhasesService {
 
     if (canTriggerPayout && !disbursementMethods?.length) {
       throw new RpcException({
-        message: 'disbursementMethods is required when canTriggerPayout is true',
+        message:
+          'disbursementMethods is required when canTriggerPayout is true',
         code: 'DISBURSEMENT_METHODS_REQUIRED_FOR_PAYOUT',
       });
     }
@@ -120,6 +124,7 @@ export class PhasesService {
     if (disbursementMethods?.length) {
       await this.validateUniqueDisbursementMethods(
         river_basin,
+        activeYear,
         disbursementMethods,
       );
     }
@@ -240,7 +245,8 @@ export class PhasesService {
 
     if (rest.canTriggerPayout && !rest.disbursementMethods?.length) {
       throw new RpcException({
-        message: 'disbursementMethods is required when canTriggerPayout is true',
+        message:
+          'disbursementMethods is required when canTriggerPayout is true',
         code: 'DISBURSEMENT_METHODS_REQUIRED_FOR_PAYOUT',
       });
     }
@@ -248,6 +254,7 @@ export class PhasesService {
     if (rest.disbursementMethods?.length) {
       await this.validateUniqueDisbursementMethods(
         phase.riverBasin,
+        phase.activeYear,
         rest.disbursementMethods,
         uuid,
       );
@@ -468,6 +475,7 @@ export class PhasesService {
                 not: ActivityStatus.COMPLETED,
               },
               isDeleted: false,
+              hasTriggerCallback: false,
             },
           },
         },
@@ -621,12 +629,20 @@ export class PhasesService {
       this.eventEmitter.emit(EVENTS.PHASE_ACTIVATED, {
         phaseId: phaseDetails.uuid,
       });
+
       this.eventEmitter.emit(EVENTS.NOTIFICATION.CREATE, {
         payload: {
           title: `${phaseDetails.name}  Phase Activated for ${phaseDetails.source.riverBasin}`,
           description: `${phaseDetails.name} Phase has been activated through automated trigger for year ${phaseDetails.activeYear}, in the ${phaseDetails.source.riverBasin} river basin.`,
           group: 'Phase Acivation',
           notify: true,
+          push: {
+            data: {
+              phaseUuid: phaseDetails.uuid,
+              riverBasin: phaseDetails.source.riverBasin,
+              activeYear: phaseDetails.activeYear,
+            },
+          },
         },
       });
 
@@ -766,8 +782,9 @@ export class PhasesService {
 
     for (const trigger of phase.Trigger) {
       const { repeatKey } = trigger;
+      let newTrigger;
       if (trigger.source === DataSource.MANUAL) {
-        await this.triggerService.createTrigger(
+        newTrigger = await this.triggerService.createTrigger(
           appId,
           {
             title: trigger.title,
@@ -781,7 +798,7 @@ export class PhasesService {
           trigger.createdBy,
         );
       } else {
-        await this.triggerService.createTrigger(
+        newTrigger = await this.triggerService.createTrigger(
           appId,
           {
             title: trigger.title,
@@ -798,6 +815,12 @@ export class PhasesService {
           trigger.createdBy,
         );
       }
+
+      // Carry callbacks over to the re-created trigger so they're re-armed for the next fire.
+      await this.triggerCallbackService.cloneForNewTrigger(
+        trigger.uuid,
+        newTrigger.uuid,
+      );
 
       await this.triggerService.archive(repeatKey);
     }
@@ -883,12 +906,14 @@ export class PhasesService {
 
   private async validateUniqueDisbursementMethods(
     riverBasin: string,
+    activeYear: string,
     methods: string[],
     excludeUuid?: string,
   ) {
     const existingPhases = await this.prisma.phase.findMany({
       where: {
         riverBasin,
+        activeYear,
         ...(excludeUuid && { uuid: { not: excludeUuid } }),
       },
     });
@@ -903,10 +928,10 @@ export class PhasesService {
 
       if (conflict) {
         this.logger.warn(
-          `Disbursement method "${method}" already assigned to phase "${conflict.name}" (${conflict.activeYear}) for riverBasin ${riverBasin}`,
+          `Disbursement method "${method}" already assigned to phase "${conflict.name}" for riverBasin ${riverBasin} and activeYear ${activeYear}`,
         );
         throw new RpcException({
-          message: `Disbursement method "${method}" is already assigned to phase "${conflict.name}" (${conflict.activeYear}) for riverBasin ${riverBasin}. Each method can only be used by one phase per project.`,
+          message: `Disbursement method "${method}" is already assigned to phase "${conflict.name}" for riverBasin ${riverBasin} and activeYear ${activeYear}. Each method can only be used by one phase per river basin and active year.`,
           code: 'DISBURSEMENT_METHOD_ALREADY_ASSIGNED_TO_PHASE',
           params: {
             method,
@@ -954,7 +979,11 @@ export class PhasesService {
       throw new RpcException({
         message: `Cannot delete phase "${phase.name}" (${phase.activeYear}): ${triggerCount} trigger(s) are associated with it. Please remove them first.`,
         code: 'CANNOT_DELETE_PHASE_WITH_TRIGGERS',
-        params: { name: phase.name, activeYear: phase.activeYear, count: triggerCount },
+        params: {
+          name: phase.name,
+          activeYear: phase.activeYear,
+          count: triggerCount,
+        },
       });
     }
 
@@ -965,7 +994,11 @@ export class PhasesService {
       throw new RpcException({
         message: `Cannot delete phase "${phase.name}" (${phase.activeYear}): ${activityCount} activity(s) are associated with it. Please remove them first.`,
         code: 'CANNOT_DELETE_PHASE_WITH_ACTIVITIES',
-        params: { name: phase.name, activeYear: phase.activeYear, count: activityCount },
+        params: {
+          name: phase.name,
+          activeYear: phase.activeYear,
+          count: activityCount,
+        },
       });
     }
 
